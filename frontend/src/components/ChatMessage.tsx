@@ -1,0 +1,67 @@
+/**
+ * Single chat bubble: user plain text, assistant markdown (GFM) with optional sources link.
+ */
+import { Bot, User } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { ChatMessage as ChatMessageType } from "../types";
+
+interface Props {
+  message: ChatMessageType;
+  onShowSources?: () => void;
+}
+
+export function ChatMessageBubble({ message, onShowSources }: Props) {
+  const isUser = message.role === "user";
+
+  return (
+    <div
+      className={`flex gap-3 animate-fade-in ${isUser ? "flex-row-reverse" : ""}`}
+    >
+      <div
+        className={`shrink-0 w-9 h-9 rounded-xl flex items-center justify-center ${
+          isUser ? "bg-accent-muted text-accent-glow" : "bg-surface-hover text-slate-300"
+        }`}
+      >
+        {isUser ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
+      </div>
+      <div className={`flex-1 max-w-[85%] ${isUser ? "text-right" : ""}`}>
+        <div
+          className={`inline-block text-left rounded-2xl px-4 py-3 ${
+            isUser
+              ? "bg-accent text-white rounded-tr-md"
+              : "glass-panel rounded-tl-md"
+          }`}
+        >
+          {isUser ? (
+            <p className="text-sm whitespace-pre-wrap">{message.content}</p>
+          ) : (
+            <div className="prose-chat text-sm">
+              {message.streaming && !message.content ? (
+                <span className="inline-flex gap-1 text-slate-400">
+                  <span className="w-2 h-2 rounded-full bg-accent animate-pulse-soft" />
+                  <span className="w-2 h-2 rounded-full bg-accent animate-pulse-soft [animation-delay:0.2s]" />
+                  <span className="w-2 h-2 rounded-full bg-accent animate-pulse-soft [animation-delay:0.4s]" />
+                </span>
+              ) : (
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {message.content}
+                </ReactMarkdown>
+              )}
+            </div>
+          )}
+        </div>
+        {!isUser && message.sources && message.sources.length > 0 && onShowSources && (
+          <button
+            type="button"
+            className="mt-2 text-xs text-accent-glow hover:underline"
+            onClick={onShowSources}
+          >
+            View {message.sources.length} source
+            {message.sources.length !== 1 ? "s" : ""}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

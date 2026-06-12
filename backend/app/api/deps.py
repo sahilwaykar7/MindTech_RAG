@@ -1,0 +1,78 @@
+"""
+FastAPI dependency injection providers.
+
+Exposes cached singletons for services (registry, vector store, RAG, ingestion).
+Using ``@lru_cache`` avoids reconnecting to Chroma or re-reading settings on
+every request while keeping route handlers thin and testable.
+"""
+
+from functools import lru_cache
+
+from app.core.config import Settings, get_settings
+from app.services.document_registry import DocumentRegistry
+from app.services.embedding_service import EmbeddingService
+from app.services.ingestion_service import IngestionService
+from app.services.rag_service import RAGService
+from app.services.vector_store import VectorStore
+from app.services.reranker_service import RerankerService
+
+@lru_cache
+def get_registry() -> DocumentRegistry:
+    """Document metadata store (JSON file + PDF paths on disk)."""
+    return DocumentRegistry(get_settings())
+
+
+@lru_cache
+def get_vector_store() -> VectorStore:
+    """Persistent ChromaDB client for chunk embeddings."""
+    return VectorStore(get_settings())
+
+
+@lru_cache
+def get_embedding_service() -> EmbeddingService:
+    """OpenAI embedding API wrapper."""
+    settings = get_settings()
+    return EmbeddingService(settings)
+
+
+@lru_cache
+def get_ingestion_service() -> IngestionService:
+    """Orchestrates upload → parse → chunk → embed → index pipeline."""
+    settings = get_settings()
+    return IngestionService(
+        settings,
+        get_registry(),
+        get_embedding_service(),
+        get_vector_store(),
+    )
+
+
+@lru_cache
+def get_rag_service() -> RAGService:
+    """Retrieval + chat completion for Q&A endpoints."""
+    settings = get_settings()
+    return RAGService(
+        settings,
+        registry=get_registry(),
+        embeddings=get_embedding_service(),
+        vector_store=get_vector_store(),
+        reranker=get_reranker_service(),
+    )
+
+
+@lru_cache
+def get_reranker_service() -> RerankerService:
+    """Cross-Encoder reranker service."""
+    return RerankerService()
+
+def require_openai_key(settings: Settings) -> None:
+    """
+    Guard expensive OpenAI calls when the API key is missing or still a placeholder.
+
+    Raises:
+        ValueError: If ``OPENAI_API_KEY`` is unset or equals the example placeholder.
+    """
+    if not settings.openai_api_key or settings.openai_api_key.startswith("sk-your"):
+        raise ValueError(
+            "OPENAI_API_KEY is not configured. Set it in your .env file at the project root."
+        )

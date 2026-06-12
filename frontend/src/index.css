@@ -1,0 +1,96 @@
+/**
+ * Global styles and Tailwind layers for MindTech RAG UI.
+ *
+ * - `tailwind.config.js` defines semantic colors (surface, accent, border)
+ * - `.glass-panel`, `.btn-primary`, `.prose-chat` are reusable component classes
+ * - Custom scrollbar keeps the dark theme consistent in sidebars
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    @apply antialiased;
+  }
+
+  body {
+    @apply bg-surface text-slate-100 min-h-screen overflow-hidden;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    @apply bg-transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    @apply bg-border rounded-full;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-slate-500;
+  }
+}
+
+@layer components {
+  .glass-panel {
+    @apply bg-surface-elevated/80 backdrop-blur-xl border border-border-subtle rounded-2xl;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl
+      bg-accent text-white font-medium text-sm
+      hover:bg-accent-glow transition-all duration-200
+      disabled:opacity-50 disabled:cursor-not-allowed
+      focus:outline-none focus:ring-2 focus:ring-accent/50 focus:ring-offset-2 focus:ring-offset-surface;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg
+      text-slate-400 hover:text-slate-100 hover:bg-surface-hover transition-colors
+      disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+}
+
+.prose-chat {
+  @apply text-slate-200 leading-relaxed;
+}
+
+.prose-chat p {
+  @apply mb-3 last:mb-0;
+}
+
+.prose-chat ul,
+.prose-chat ol {
+  @apply mb-3 pl-5 space-y-1;
+}
+
+.prose-chat ul {
+  @apply list-disc;
+}
+
+.prose-chat ol {
+  @apply list-decimal;
+}
+
+.prose-chat code {
+  @apply px-1.5 py-0.5 rounded bg-surface text-accent-glow text-sm font-mono;
+}
+
+.prose-chat pre {
+  @apply p-4 rounded-xl bg-surface overflow-x-auto mb-3 text-sm;
+}
+
+.prose-chat strong {
+  @apply text-white font-semibold;
+}
+
+.prose-chat h1,
+.prose-chat h2,
+.prose-chat h3 {
+  @apply font-display font-semibold text-white mt-4 mb-2;
+}
