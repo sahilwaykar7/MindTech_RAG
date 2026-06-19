@@ -1,4 +1,3 @@
-```python
 """
 Token and cost management service for OpenAI usage.
 
@@ -169,4 +168,3 @@ class TokenService:
             total_tokens=total_tokens,
             estimated_cost=cost,
         )
-```

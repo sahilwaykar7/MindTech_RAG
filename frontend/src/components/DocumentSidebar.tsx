@@ -28,8 +28,10 @@ interface Props {
   onClearSelection: () => void;
   onUpload: (file: File) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onDeleteSelected: () => Promise<void>;
   onReindex: (id: string) => Promise<void>;
   uploading: boolean;
+  deletingSelected: boolean;
 }
 
 export function DocumentSidebar({
@@ -40,8 +42,10 @@ export function DocumentSidebar({
   onClearSelection,
   onUpload,
   onDelete,
+  onDeleteSelected,
   onReindex,
   uploading,
+  deletingSelected,
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -108,14 +112,31 @@ export function DocumentSidebar({
       </div>
 
       {documents.length > 0 && (
-        <div className="flex gap-2 px-4 mt-3 text-xs">
+        <div className="flex flex-wrap gap-2 px-4 mt-3 text-xs">
           <button type="button" className="btn-ghost py-1 px-2" onClick={onSelectAll}>
             Select all ready
           </button>
           {selectedIds.size > 0 && (
-            <button type="button" className="btn-ghost py-1 px-2" onClick={onClearSelection}>
-              Clear ({selectedIds.size})
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn-ghost py-1 px-2"
+                onClick={onClearSelection}
+                disabled={deletingSelected}
+              >
+                Clear ({selectedIds.size})
+              </button>
+              <button
+                type="button"
+                className="btn-ghost py-1 px-2 text-red-400 hover:text-red-300"
+                onClick={() => void onDeleteSelected()}
+                disabled={deletingSelected}
+                title="Delete selected"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {deletingSelected ? "Deleting..." : `Delete (${selectedIds.size})`}
+              </button>
+            </>
           )}
         </div>
       )}

@@ -13,7 +13,7 @@ Session history is in-memory for demo simplicity; production should persist with
 import json
 import logging
 import uuid
-from collections import defaultdict
+# from collections import defaultdict
 from typing import AsyncIterator
 
 from openai import OpenAI
@@ -31,6 +31,8 @@ from app.services.document_registry import DocumentRegistry
 from app.services.embedding_service import EmbeddingService
 from app.services.vector_store import RetrievedChunk, VectorStore
 from app.services.reranker_service import RerankerService
+from app.services.chat_memory import SummaryBufferMemory
+from app.services.query_rewriter import QueryRewriter
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,10 @@ You are a precise and reliable assistant. Your job is to answer questions strict
 3. **Always cite sources** — Reference sources as [Source 1], [Source 2], etc. after every claim.
 4. **Be concise** — Give direct, clear answers. Avoid unnecessary filler or repetition.
 5. **Stay neutral** — Do not add opinions, assumptions, or interpretations beyond what the context states.
+6. **Synthesize when needed** — If a question asks you to compare or reason across 
+   multiple sources, you may draw logical conclusions from the retrieved context.
+7. **Document awareness** — Each source is labeled with its paper title. Use this 
+   to correctly attribute which paper said what.
 
 ## Response Format
 - For simple questions: Answer in 1-3 sentences with citations.
@@ -62,10 +68,10 @@ You are a precise and reliable assistant. Your job is to answer questions strict
 
 """
 
-# session_id → list of {role, content} dicts for OpenAI chat format
-SESSION_STORE: dict[str, list[dict[str, str]]] = defaultdict(list)
-# Cap history to control token cost and latency (last N turns = 2N messages).
-MAX_HISTORY = 4
+# # session_id → list of {role, content} dicts for OpenAI chat format
+# SESSION_STORE: dict[str, list[dict[str, str]]] = defaultdict(list)
+# # Cap history to control token cost and latency (last N turns = 2N messages).
+# MAX_HISTORY = 4
 
 
 class RAGService:
@@ -78,12 +84,16 @@ class RAGService:
         embeddings: EmbeddingService,
         vector_store: VectorStore,
         reranker: RerankerService,
+        memory: SummaryBufferMemory,
+        query_rewriter: QueryRewriter,
     ) -> None:
         self._settings = settings
         self._registry = registry
         self._embeddings = embeddings
         self._vector_store = vector_store
         self._reranker = reranker
+        self._memory = memory
+        self._query_rewriter = query_rewriter
         self._client = OpenAI(api_key=settings.openai_api_key)
 
     def _ready_document_ids(self, filter_ids: list[str] | None) -> list[str]:
@@ -113,8 +123,9 @@ class RAGService:
         sources: list[SourceChunk] = []
         for i, chunk in enumerate(chunks, start=1):
             page_label = f"page {chunk.page}" if chunk.page else "unknown page"
+            title_label = chunk.source_title if chunk.source_title else chunk.filename
             parts.append(
-                f"[Source {i}] ({chunk.filename}, {page_label}, relevance={chunk.score:.2f})\n{chunk.text}"
+                f"[Source {i}] (From: '{title_label}', {page_label}, relevance={chunk.score:.2f})\n{chunk.text}"
             )
             sources.append(
                 SourceChunk(
@@ -127,7 +138,7 @@ class RAGService:
             )
         return "\n\n".join(parts), sources
 
-    def _retrieve(self, query: str, document_ids: list[str] | None) -> tuple[str, list[SourceChunk]]:
+    def _retrieve(self, query: str, session_id: str, document_ids: list[str] | None) -> tuple[str, list[SourceChunk]]:
         """
         Dense retrieval: embed query → Chroma top-k → formatted context.
         """
@@ -137,11 +148,22 @@ class RAGService:
                 "No indexed documents are available. Please upload and process PDFs first.",
                 [],
             )
-        embedding = self._embeddings.embed_query(query)
+        # embedding = self._embeddings.embed_query(query)
+        retrieval_query = self._build_search_query(
+            session_id=session_id,
+            question=query,
+        )
+        logger.info(
+            f"Retrieval query length: {len(retrieval_query)}"
+        )
+
+        embedding = self._embeddings.embed_query(
+            retrieval_query
+        )
 
         retrieved_chunks = self._vector_store.query(
             embedding,
-            top_k=self._settings.rerank_top_k,
+            top_k=self._settings.retrieval_top_k,
             document_ids=ready_ids,
         )
 
@@ -153,7 +175,7 @@ class RAGService:
 
         try:
             chunks = self._reranker.rerank(
-                query = query,
+                query = retrieval_query,
                 chunks = retrieved_chunks,
                 top_k = self._settings.rerank_top_k,
             )
@@ -174,25 +196,29 @@ class RAGService:
 
         Low temperature (0.3) in callers reduces hallucination when context is provided.
         """
-        history = SESSION_STORE[session_id][-self._settings.max_history:]
+        # history = SESSION_STORE[session_id][-self._settings.max_history:]
+        memory_messages = self._memory.prompt_messages(
+            session_id
+        )
+
         return [
             {"role": "system", "content": SYSTEM_PROMPT},
-            # {
-            #     "role": "system",
-            #     "content": f"Retrieved context:\n\n{context}",
-            # },
             {
-                    "role": "user",
-                    "content": f"Context:\n\n{context}",
+                "role": "system",
+                "content": f"Retrieved context:\n\n{context}",
             },
-            *history,
+            # {
+            #         "role": "user",
+            #         "content": f"Context:\n\n{context}",
+            # },
+            *memory_messages,
             {"role": "user", "content": user_message},
         ]
 
     def chat(self, request: ChatRequest) -> ChatResponse:
         """Non-streaming completion; returns full answer and sources in one response."""
         session_id = request.session_id or str(uuid.uuid4())
-        context, sources = self._retrieve(request.message, request.document_ids)
+        context, sources = self._retrieve(query=request.message,session_id=session_id,document_ids=request.document_ids,)
         messages = self._messages_for_llm(session_id, request.message, context)
 
         response = self._client.chat.completions.create(
@@ -203,14 +229,65 @@ class RAGService:
         )
         answer = response.choices[0].message.content or ""
 
-        SESSION_STORE[session_id].append({"role": "user", "content": request.message})
-        SESSION_STORE[session_id].append({"role": "assistant", "content": answer})
+        # SESSION_STORE[session_id].append({"role": "user", "content": request.message})
+        # SESSION_STORE[session_id].append({"role": "assistant", "content": answer})
+
+        self._memory.save_turn(
+            session_id=session_id,
+            user_message=request.message,
+            assistant_answer=answer,
+        )       
 
         return ChatResponse(
             session_id=session_id,
             message=ChatMessage(role=ChatMessageRole.assistant, content=answer),
             sources=sources,
         )
+
+    def _build_search_query(self,session_id: str | None,question: str,) -> str:
+        """
+        Create retrieval query.
+
+        Direct questions:
+            use original question.
+
+        Follow-up questions:
+            rewrite into standalone query.
+        """
+
+        if (
+            not self._settings.enable_query_rewrite
+            or not session_id
+            or not self._query_rewriter.needs_rewrite(question)
+        ):
+            return question
+
+        state = self._memory.load(session_id)
+
+        try:
+            rewritten = self._query_rewriter.rewrite(
+                summary=state.summary,
+                recent_messages=state.messages,
+                question=question,
+            )
+
+            logger.info(
+                {
+                    "event": "query_rewritten",
+                    "original": question,
+                    "rewritten": rewritten,
+                }
+            )
+
+            return rewritten
+
+        except Exception:
+            logger.exception("Query rewrite failed")
+
+            return self._memory.build_retrieval_query(
+                session_id=session_id,
+                user_message=question,
+            )
 
     async def chat_stream(self, request: ChatRequest) -> AsyncIterator[str]:
         """
@@ -219,7 +296,7 @@ class RAGService:
         Event sequence: ``meta`` (session + sources) → ``token`` × N → ``done``.
         """
         session_id = request.session_id or str(uuid.uuid4())
-        context, sources = self._retrieve(request.message, request.document_ids)
+        context, sources = self._retrieve(query=request.message,session_id=session_id,document_ids=request.document_ids,)
         messages = self._messages_for_llm(session_id, request.message, context)
 
         meta = {"session_id": session_id, "sources": [s.model_dump() for s in sources]}
@@ -241,12 +318,18 @@ class RAGService:
                 yield f"event: token\ndata: {payload}\n\n"
 
         answer = "".join(full_answer)
-        SESSION_STORE[session_id].append({"role": "user", "content": request.message})
-        SESSION_STORE[session_id].append({"role": "assistant", "content": answer})
+        # SESSION_STORE[session_id].append({"role": "user", "content": request.message})
+        # SESSION_STORE[session_id].append({"role": "assistant", "content": answer})
+
+        self._memory.save_turn(
+            session_id=session_id,
+            user_message=request.message,
+            assistant_answer=answer,
+        )
 
         done = json.dumps({"session_id": session_id})
         yield f"event: done\ndata: {done}\n\n"
 
     def clear_session(self, session_id: str) -> None:
         """Drop conversation history for a session (New chat in UI)."""
-        SESSION_STORE.pop(session_id, None)
+        self._memory.clear(session_id)

@@ -50,6 +50,7 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [deletingSelected, setDeletingSelected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [healthOk, setHealthOk] = useState<boolean | null>(null);
   const [openaiOk, setOpenaiOk] = useState(false);
@@ -109,6 +110,7 @@ export default function App() {
 
   const handleDelete = async (id: string) => {
     try {
+      setError(null);
       await deleteDocument(id);
       setSelectedIds((prev) => {
         const next = new Set(prev);
@@ -118,6 +120,41 @@ export default function App() {
       await loadDocuments();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Delete failed");
+    }
+  };
+
+  const handleDeleteSelected = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+
+    setDeletingSelected(true);
+    setError(null);
+    try {
+      const results = await Promise.allSettled(
+        ids.map((id) => deleteDocument(id))
+      );
+      const deletedIds = new Set(
+        ids.filter((_, index) => results[index].status === "fulfilled")
+      );
+      const failedCount = results.length - deletedIds.size;
+
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of deletedIds) next.delete(id);
+        return next;
+      });
+
+      await loadDocuments();
+
+      if (failedCount > 0) {
+        setError(
+          `Deleted ${deletedIds.size} document${deletedIds.size === 1 ? "" : "s"}, but ${failedCount} failed.`
+        );
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Delete selected failed");
+    } finally {
+      setDeletingSelected(false);
     }
   };
 
@@ -303,8 +340,10 @@ export default function App() {
           onClearSelection={() => setSelectedIds(new Set())}
           onUpload={handleUpload}
           onDelete={handleDelete}
+          onDeleteSelected={handleDeleteSelected}
           onReindex={handleReindex}
           uploading={uploading}
+          deletingSelected={deletingSelected}
         />
         <main className="flex flex-1 min-w-0">
           <ChatArea

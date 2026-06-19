@@ -34,6 +34,7 @@ class TextChunk:
     text: str
     page_number: int | None
     chunk_index: int
+    source_title: str = "" 
 
 
 def _get_encoding(encoding_name: str) -> tiktoken.Encoding:
@@ -215,6 +216,7 @@ def chunk_pages(
     chunk_size_tokens: int = 600,
     chunk_overlap_tokens: int = 90,
     encoding_name: str = "cl100k_base",
+    source_title: str = "",  # ADD THIS
 ) -> list[TextChunk]:
     """
     Main entry: convert extracted PDF pages into indexed ``TextChunk`` list.
@@ -262,6 +264,7 @@ def chunk_pages(
                 text=text.strip(),
                 page_number=page_number,
                 chunk_index=index,
+                source_title=source_title,
             )
         )
 

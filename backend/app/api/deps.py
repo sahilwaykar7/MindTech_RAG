@@ -15,6 +15,9 @@ from app.services.ingestion_service import IngestionService
 from app.services.rag_service import RAGService
 from app.services.vector_store import VectorStore
 from app.services.reranker_service import RerankerService
+from app.services.chat_memory import SummaryBufferMemory
+from app.services.query_rewriter import QueryRewriter
+from openai import OpenAI
 
 @lru_cache
 def get_registry() -> DocumentRegistry:
@@ -43,7 +46,7 @@ def get_ingestion_service() -> IngestionService:
         settings,
         get_registry(),
         get_embedding_service(),
-        get_vector_store(),
+        get_vector_store(), 
     )
 
 
@@ -57,13 +60,40 @@ def get_rag_service() -> RAGService:
         embeddings=get_embedding_service(),
         vector_store=get_vector_store(),
         reranker=get_reranker_service(),
+        memory=get_memory_service(),
+        query_rewriter = get_query_rewriter(),
+
     )
 
 
 @lru_cache
 def get_reranker_service() -> RerankerService:
     """Cross-Encoder reranker service."""
-    return RerankerService()
+    return RerankerService(settings=get_settings())
+
+
+@lru_cache
+def get_memory_service() -> SummaryBufferMemory:
+    settings = get_settings()
+
+    return SummaryBufferMemory(
+        client=OpenAI(api_key=settings.openai_api_key),
+        model=settings.openai_chat_model,
+        recent_messages=4,
+        summarize_after_messages=8,
+        summary_max_tokens=300,
+        max_summary_chars=settings.memory_max_summary_chars,
+    )
+
+@lru_cache
+def get_query_rewriter() -> QueryRewriter:
+    settings = get_settings()
+
+    return QueryRewriter(
+        client=OpenAI(api_key = settings.openai_api_key),
+        model = settings.query_rewrite_model,
+    )
+
 
 def require_openai_key(settings: Settings) -> None:
     """

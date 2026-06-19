@@ -22,6 +22,7 @@ import torch
 from sentence_transformers import CrossEncoder
 
 from app.services.vector_store import RetrievedChunk
+from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,10 @@ class RerankerService:
 
     def __init__(
         self,
+        settings: Settings,
         model_name: str = "BAAI/bge-reranker-base",
     ) -> None:
+        self._settings = settings
 
         # ---------------------------------------------------------
         # Safe device selection
@@ -122,6 +125,9 @@ class RerankerService:
                 "retrieved_chunks": len(chunks),
             }
         )
+
+
+        query = query[: self._settings.reranker_max_query_chars]
 
         # ---------------------------------------------------------
         # Create query-document pairs

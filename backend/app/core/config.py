@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_chat_model: str = "gpt-4o-mini"
     openai_embedding_model: str = "text-embedding-3-small"
+    query_rewrite_model: str = "gpt-4o-mini"
+    enable_query_rewrite: bool = True
 
     # Ingestion: recursive chunking targets ~600 tokens with 15% overlap by default.
     chunk_size_tokens: int = 400
@@ -47,7 +49,7 @@ class Settings(BaseSettings):
     retrieval_top_k: int = 10
     
     # Reranking: how many chunks are passed to the cross-encoder.
-    rerank_top_k: int = 5
+    rerank_top_k: int = 7
 
     # Maximum context tokens sent to LLM.
     max_context_tokens: int = 2000
@@ -60,6 +62,12 @@ class Settings(BaseSettings):
 
     # Maximum chat history messages kept in memory. 
     max_history: int = 5
+
+    reranker_max_query_chars: int = 500
+
+    # Chat Memory
+
+    memory_max_summary_chars: int = 3500
 
 
     # On-disk persistence paths (relative to process CWD, typically ``backend/``).

@@ -33,6 +33,7 @@ class RetrievedChunk:
     page: int | None
     score: float
     rerank_score: float = 0.0
+    source_title: str = ""  
 
 
 class VectorStore:
@@ -93,6 +94,7 @@ class VectorStore:
                     "filename": filename,
                     "page": chunk.page_number if chunk.page_number is not None else -1,
                     "chunk_index": chunk.chunk_index,
+                    "source_title": chunk.source_title,
                 }
             )
 
@@ -158,6 +160,7 @@ class VectorStore:
                     text=doc_text,
                     page=page,
                     score=round(score, 4),
+                    source_title=str(meta.get("source_title", "")),
                 )
             )
         return chunks
