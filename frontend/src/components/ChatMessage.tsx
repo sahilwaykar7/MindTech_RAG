@@ -3,7 +3,9 @@
  */
 import { Bot, User } from "lucide-react";
 import ReactMarkdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import type { ChatMessage as ChatMessageType } from "../types";
 
 interface Props {
@@ -11,8 +13,17 @@ interface Props {
   onShowSources?: () => void;
 }
 
+function normalizeMathDelimiters(content: string): string {
+  return content
+    .replace(/\\\[/g, "$$")
+    .replace(/\\\]/g, "$$")
+    .replace(/\\\(/g, "$")
+    .replace(/\\\)/g, "$");
+}
+
 export function ChatMessageBubble({ message, onShowSources }: Props) {
   const isUser = message.role === "user";
+  const renderedContent = normalizeMathDelimiters(message.content);
 
   return (
     <div
@@ -44,8 +55,11 @@ export function ChatMessageBubble({ message, onShowSources }: Props) {
                   <span className="w-2 h-2 rounded-full bg-accent animate-pulse-soft [animation-delay:0.4s]" />
                 </span>
               ) : (
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                  {message.content}
+                <ReactMarkdown
+                  remarkPlugins={[remarkMath, remarkGfm]}
+                  rehypePlugins={[rehypeKatex]}
+                >
+                  {renderedContent}
                 </ReactMarkdown>
               )}
             </div>

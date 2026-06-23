@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     max_output_tokens: int = 500
 
     # Lower temperature = less hallucination.
-    temperature: float = 0.3
+    temperature: float = 0.1
 
     # Maximum chat history messages kept in memory. 
     max_history: int = 5
