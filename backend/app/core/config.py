@@ -72,6 +72,7 @@ class Settings(BaseSettings):
 
     # On-disk persistence paths (relative to process CWD, typically ``backend/``).
     data_dir: Path = Path("data")
+    sqlite_path: Path = Path("data/app.sqlite3")
     upload_dir: Path = Path("data/uploads")
     chroma_dir: Path = Path("data/chroma")
 

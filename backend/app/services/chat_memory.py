@@ -22,6 +22,14 @@ class MemoryState:
     messages: list[dict[str, str]] = field(default_factory=list)
 
 
+@dataclass
+class MemoryUsage:
+    """Token usage for a memory summarization call."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
 class SummaryBufferMemory:
     """
     Minimal ConversationSummaryBufferMemory-style implementation.
@@ -98,20 +106,27 @@ class SummaryBufferMemory:
         messages.extend(state.messages)
         return messages
 
-    def save_turn(self, session_id: str, user_message: str, assistant_answer: str) -> None:
+    def save_turn(
+        self,
+        session_id: str,
+        user_message: str,
+        assistant_answer: str,
+    ) -> MemoryUsage | None:
         """Append one completed turn and summarize older messages when needed."""
         state = self._sessions.setdefault(session_id, MemoryState())
         state.messages.append({"role": "user", "content": user_message})
         state.messages.append({"role": "assistant", "content": assistant_answer})
 
         if len(state.messages) > self._summarize_after_messages:
-            self._summarize(session_id, state)
+            return self._summarize(session_id, state)
+
+        return None
 
     def clear(self, session_id: str) -> None:
         """Drop all memory for one session."""
         self._sessions.pop(session_id, None)
 
-    def _summarize(self, session_id: str, state: MemoryState) -> None:
+    def _summarize(self, session_id: str, state: MemoryState) -> MemoryUsage | None:
         older_messages = state.messages[: -self._recent_messages]
         recent_messages = state.messages[-self._recent_messages :]
         transcript = "\n".join(
@@ -142,6 +157,7 @@ class SummaryBufferMemory:
                 temperature=0,
                 max_tokens=self._summary_max_tokens,
             )
+            usage = response.usage
             # summary = response.choices[0].message.content or state.summary
             # state.summary = summary.strip()
 
@@ -163,9 +179,16 @@ class SummaryBufferMemory:
                     "recent_messages": len(state.messages),
                 }
             )
+            if not usage:
+                return None
+            return MemoryUsage(
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+            )
         except Exception as exc:
             logger.warning(
                 "Chat memory summarization failed for %s: %s",
                 session_id,
                 exc,
             )
+            return None

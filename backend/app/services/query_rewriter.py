@@ -15,6 +15,7 @@ What are the limitations of self-attention?
 """
 
 import logging
+from dataclasses import dataclass
 
 from openai import OpenAI
 
@@ -58,6 +59,13 @@ FOLLOW_UP_TERMS = {
     "another", 
     "other",
 }
+
+
+@dataclass
+class QueryRewriteResult:
+    query: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
 
 class QueryRewriter:
@@ -120,7 +128,7 @@ class QueryRewriter:
         summary: str,
         recent_messages: list[dict[str, str]],
         question: str,
-    ) -> str:
+    ) -> QueryRewriteResult:
         """Return a standalone retrieval query."""
 
         conversation = "\n".join(
@@ -206,6 +214,7 @@ class QueryRewriter:
             .content
             .strip()
         )
+        usage = response.usage
 
         logger.info(
             {
@@ -215,4 +224,8 @@ class QueryRewriter:
             }
         )
 
-        return rewritten_query
+        return QueryRewriteResult(
+            query=rewritten_query,
+            prompt_tokens=usage.prompt_tokens if usage else 0,
+            completion_tokens=usage.completion_tokens if usage else 0,
+        )

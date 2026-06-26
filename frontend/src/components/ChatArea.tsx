@@ -24,6 +24,7 @@ interface Props {
   onShowSources?: () => void;
   hasReadyDocs: boolean;
   filterActive: boolean;
+  sessionTotalTokens: number;
 }
 
 export function ChatArea({
@@ -35,6 +36,7 @@ export function ChatArea({
   onShowSources,
   hasReadyDocs,
   filterActive,
+  sessionTotalTokens,
 }: Props) {
   const [input, setInput] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -66,6 +68,11 @@ export function ChatArea({
             {filterActive
               ? "Searching selected documents only"
               : "Searching all indexed documents"}
+            {sessionTotalTokens > 0 && (
+              <span className="ml-2 text-slate-400">
+                Session tokens: {sessionTotalTokens.toLocaleString()}
+              </span>
+            )}
           </p>
         </div>
         <button type="button" className="btn-ghost text-sm" onClick={onNewChat}>

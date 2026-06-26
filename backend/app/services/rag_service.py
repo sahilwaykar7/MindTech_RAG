@@ -24,15 +24,18 @@ from app.models.schemas import (
     ChatMessageRole,
     ChatRequest,
     ChatResponse,
+    ChatTokenUsage,
     DocumentStatus,
     SourceChunk,
 )
+from app.services.account_store import AccountStore
 from app.services.document_registry import DocumentRegistry
 from app.services.embedding_service import EmbeddingService
 from app.services.vector_store import RetrievedChunk, VectorStore
 from app.services.reranker_service import RerankerService
 from app.services.chat_memory import SummaryBufferMemory
 from app.services.query_rewriter import QueryRewriter
+from app.services.token_service import TokenService
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +96,7 @@ class RAGService:
         reranker: RerankerService,
         memory: SummaryBufferMemory,
         query_rewriter: QueryRewriter,
+        accounts: AccountStore,
     ) -> None:
         self._settings = settings
         self._registry = registry
@@ -101,7 +105,9 @@ class RAGService:
         self._reranker = reranker
         self._memory = memory
         self._query_rewriter = query_rewriter
+        self._accounts = accounts
         self._client = OpenAI(api_key=settings.openai_api_key)
+        self._token_service = TokenService(settings.openai_chat_model)
 
     def _ready_document_ids(self, filter_ids: list[str] | None) -> list[str]:
         """
@@ -145,7 +151,12 @@ class RAGService:
             )
         return "\n\n".join(parts), sources
 
-    def _retrieve(self, query: str, session_id: str, document_ids: list[str] | None) -> tuple[str, list[SourceChunk]]:
+    def _retrieve(
+        self,
+        query: str,
+        session_id: str,
+        document_ids: list[str] | None,
+    ) -> tuple[str, list[SourceChunk], list[dict[str, int | str]]]:
         """
         Dense retrieval: embed query → Chroma top-k → formatted context.
         """
@@ -154,9 +165,10 @@ class RAGService:
             return (
                 "No indexed documents are available. Please upload and process PDFs first.",
                 [],
+                [],
             )
         # embedding = self._embeddings.embed_query(query)
-        retrieval_query = self._build_search_query(
+        retrieval_query, usage_events = self._build_search_query(
             session_id=session_id,
             question=query,
         )
@@ -190,7 +202,8 @@ class RAGService:
             logger.warning(f"Reranker failed. Using vector search only: {e}")
             chunks = retrieved_chunks[:self._settings.rerank_top_k]
 
-        return self._build_context(chunks)
+        context, sources = self._build_context(chunks)
+        return context, sources, usage_events
 
     def _messages_for_llm(
         self,
@@ -222,10 +235,15 @@ class RAGService:
             {"role": "user", "content": user_message},
         ]
 
-    def chat(self, request: ChatRequest) -> ChatResponse:
+    def chat(self, request: ChatRequest, user_id: str) -> ChatResponse:
         """Non-streaming completion; returns full answer and sources in one response."""
         session_id = request.session_id or str(uuid.uuid4())
-        context, sources = self._retrieve(query=request.message,session_id=session_id,document_ids=request.document_ids,)
+        self._accounts.ensure_chat_session(
+            session_id=session_id,
+            user_id=user_id,
+            title=request.message[:80],
+        )
+        context, sources, usage_events = self._retrieve(query=request.message,session_id=session_id,document_ids=request.document_ids,)
         messages = self._messages_for_llm(session_id, request.message, context)
 
         response = self._client.chat.completions.create(
@@ -235,23 +253,82 @@ class RAGService:
             max_tokens=self._settings.max_output_tokens,
         )
         answer = response.choices[0].message.content or ""
+        answer_usage = response.usage
 
         # SESSION_STORE[session_id].append({"role": "user", "content": request.message})
         # SESSION_STORE[session_id].append({"role": "assistant", "content": answer})
 
-        self._memory.save_turn(
+        self._accounts.save_message(
+            session_id=session_id,
+            user_id=user_id,
+            role=ChatMessageRole.user.value,
+            content=request.message,
+        )
+        assistant_message_id = self._accounts.save_message(
+            session_id=session_id,
+            user_id=user_id,
+            role=ChatMessageRole.assistant.value,
+            content=answer,
+        )
+        memory_usage = self._memory.save_turn(
             session_id=session_id,
             user_message=request.message,
             assistant_answer=answer,
-        )       
+        )
+
+        if answer_usage:
+            usage_events.append(
+                {
+                    "event_type": "rag_answer",
+                    "input_tokens": answer_usage.prompt_tokens,
+                    "output_tokens": answer_usage.completion_tokens,
+                }
+            )
+        else:
+            usage_events.append(
+                {
+                    "event_type": "rag_answer",
+                    "input_tokens": self._token_service.count_message_tokens(messages),
+                    "output_tokens": self._token_service.count_tokens(answer),
+                }
+            )
+
+        if memory_usage:
+            usage_events.append(
+                {
+                    "event_type": "memory_summary",
+                    "input_tokens": memory_usage.prompt_tokens,
+                    "output_tokens": memory_usage.completion_tokens,
+                }
+            )
+
+        total_input_tokens, total_output_tokens = self._record_usage_events(
+            user_id=user_id,
+            session_id=session_id,
+            message_id=assistant_message_id,
+            events=usage_events,
+        )
 
         return ChatResponse(
             session_id=session_id,
             message=ChatMessage(role=ChatMessageRole.assistant, content=answer),
             sources=sources,
+            usage=ChatTokenUsage(
+                input_tokens=total_input_tokens,
+                output_tokens=total_output_tokens,
+                total_tokens=total_input_tokens + total_output_tokens,
+            ),
+            session_total_tokens=self._accounts.session_total(
+                user_id=user_id,
+                session_id=session_id,
+            ),
         )
 
-    def _build_search_query(self,session_id: str | None,question: str,) -> str:
+    def _build_search_query(
+        self,
+        session_id: str | None,
+        question: str,
+    ) -> tuple[str, list[dict[str, int | str]]]:
         """
         Create retrieval query.
 
@@ -267,7 +344,7 @@ class RAGService:
             or not session_id
             or not self._query_rewriter.needs_rewrite(question)
         ):
-            return question
+            return question, []
 
         state = self._memory.load(session_id)
 
@@ -282,11 +359,21 @@ class RAGService:
                 {
                     "event": "query_rewritten",
                     "original": question,
-                    "rewritten": rewritten,
+                    "rewritten": rewritten.query,
                 }
             )
 
-            return rewritten
+            usage_events: list[dict[str, int | str]] = []
+            if rewritten.prompt_tokens or rewritten.completion_tokens:
+                usage_events.append(
+                    {
+                        "event_type": "query_rewrite",
+                        "input_tokens": rewritten.prompt_tokens,
+                        "output_tokens": rewritten.completion_tokens,
+                    }
+                )
+
+            return rewritten.query, usage_events
 
         except Exception:
             logger.exception("Query rewrite failed")
@@ -294,30 +381,48 @@ class RAGService:
             return self._memory.build_retrieval_query(
                 session_id=session_id,
                 user_message=question,
-            )
+            ), []
 
-    async def chat_stream(self, request: ChatRequest) -> AsyncIterator[str]:
+    async def chat_stream(self, request: ChatRequest, user_id: str) -> AsyncIterator[str]:
         """
         Yield Server-Sent Events for the React client.
 
         Event sequence: ``meta`` (session + sources) → ``token`` × N → ``done``.
         """
         session_id = request.session_id or str(uuid.uuid4())
-        context, sources = self._retrieve(query=request.message,session_id=session_id,document_ids=request.document_ids,)
+        self._accounts.ensure_chat_session(
+            session_id=session_id,
+            user_id=user_id,
+            title=request.message[:80],
+        )
+        context, sources, usage_events = self._retrieve(
+            query=request.message,
+            session_id=session_id,
+            document_ids=request.document_ids,
+        )
         messages = self._messages_for_llm(session_id, request.message, context)
 
         meta = {"session_id": session_id, "sources": [s.model_dump() for s in sources]}
         yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
 
         full_answer: list[str] = []
+        prompt_tokens = self._token_service.count_message_tokens(messages)
+        completion_tokens: int | None = None
         stream = self._client.chat.completions.create(
             model=self._settings.openai_chat_model,
             messages=messages,
             temperature=self._settings.temperature,
             max_tokens=self._settings.max_output_tokens,
             stream=True,
+            stream_options={"include_usage": True},
         )
         for chunk in stream:
+            if chunk.usage:
+                prompt_tokens = chunk.usage.prompt_tokens
+                completion_tokens = chunk.usage.completion_tokens
+                continue
+            if not chunk.choices:
+                continue
             delta = chunk.choices[0].delta.content
             if delta:
                 full_answer.append(delta)
@@ -328,14 +433,91 @@ class RAGService:
         # SESSION_STORE[session_id].append({"role": "user", "content": request.message})
         # SESSION_STORE[session_id].append({"role": "assistant", "content": answer})
 
-        self._memory.save_turn(
+        self._accounts.save_message(
+            session_id=session_id,
+            user_id=user_id,
+            role=ChatMessageRole.user.value,
+            content=request.message,
+        )
+        assistant_message_id = self._accounts.save_message(
+            session_id=session_id,
+            user_id=user_id,
+            role=ChatMessageRole.assistant.value,
+            content=answer,
+        )
+        memory_usage = self._memory.save_turn(
             session_id=session_id,
             user_message=request.message,
             assistant_answer=answer,
         )
 
-        done = json.dumps({"session_id": session_id})
+        usage_events.append(
+            {
+                "event_type": "rag_answer",
+                "input_tokens": prompt_tokens,
+                "output_tokens": completion_tokens
+                if completion_tokens is not None
+                else self._token_service.count_tokens(answer),
+            }
+        )
+        if memory_usage:
+            usage_events.append(
+                {
+                    "event_type": "memory_summary",
+                    "input_tokens": memory_usage.prompt_tokens,
+                    "output_tokens": memory_usage.completion_tokens,
+                }
+            )
+
+        total_input_tokens, total_output_tokens = self._record_usage_events(
+            user_id=user_id,
+            session_id=session_id,
+            message_id=assistant_message_id,
+            events=usage_events,
+        )
+
+        done = json.dumps(
+            {
+                "session_id": session_id,
+                "usage": {
+                    "input_tokens": total_input_tokens,
+                    "output_tokens": total_output_tokens,
+                    "total_tokens": total_input_tokens + total_output_tokens,
+                },
+                "session_total_tokens": self._accounts.session_total(
+                    user_id=user_id,
+                    session_id=session_id,
+                ),
+            }
+        )
         yield f"event: done\ndata: {done}\n\n"
+
+    def _record_usage_events(
+        self,
+        user_id: str,
+        session_id: str,
+        message_id: str,
+        events: list[dict[str, int | str]],
+    ) -> tuple[int, int]:
+        total_input_tokens = 0
+        total_output_tokens = 0
+
+        for event in events:
+            input_tokens = int(event["input_tokens"])
+            output_tokens = int(event["output_tokens"])
+            total_input_tokens += input_tokens
+            total_output_tokens += output_tokens
+            self._accounts.record_token_usage(
+                user_id=user_id,
+                session_id=session_id,
+                message_id=message_id,
+                event_type=str(event["event_type"]),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                model=self._settings.openai_chat_model,
+            )
+
+        return total_input_tokens, total_output_tokens
 
     def clear_session(self, session_id: str) -> None:
         """Drop conversation history for a session (New chat in UI)."""

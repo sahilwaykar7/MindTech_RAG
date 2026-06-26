@@ -48,6 +48,37 @@ class UploadResponse(BaseModel):
     message: str
 
 
+class UserInfo(BaseModel):
+    """Authenticated user profile returned to the UI."""
+
+    id: str
+    name: str
+    email: str
+    created_at: datetime
+
+
+class SignupRequest(BaseModel):
+    """Create a local development account."""
+
+    name: str = Field(..., min_length=1, max_length=100)
+    email: str = Field(..., min_length=3, max_length=255)
+    password: str = Field(..., min_length=8, max_length=256)
+
+
+class LoginRequest(BaseModel):
+    """Log in with an existing local account."""
+
+    email: str = Field(..., min_length=3, max_length=255)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class AuthResponse(BaseModel):
+    """Bearer token plus user profile."""
+
+    token: str
+    user: UserInfo
+
+
 class ChatMessageRole(str, Enum):
     """OpenAI-compatible chat roles."""
 
@@ -61,6 +92,14 @@ class ChatMessage(BaseModel):
 
     role: ChatMessageRole
     content: str
+
+
+class ChatTokenUsage(BaseModel):
+    """Token counts for one LLM event."""
+
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
 
 
 class ChatRequest(BaseModel):
@@ -96,6 +135,16 @@ class ChatResponse(BaseModel):
     session_id: str
     message: ChatMessage
     sources: list[SourceChunk] = []
+    usage: ChatTokenUsage | None = None
+    session_total_tokens: int = 0
+
+
+class UsageSummaryResponse(BaseModel):
+    """Token totals for the authenticated user."""
+
+    today: ChatTokenUsage
+    monthly: ChatTokenUsage
+    lifetime: ChatTokenUsage
 
 
 class HealthResponse(BaseModel):

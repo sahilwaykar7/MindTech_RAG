@@ -8,7 +8,10 @@ every request while keeping route handlers thin and testable.
 
 from functools import lru_cache
 
+from fastapi import Depends, Header, HTTPException, status
+
 from app.core.config import Settings, get_settings
+from app.services.account_store import AccountStore, AuthUser
 from app.services.document_registry import DocumentRegistry
 from app.services.embedding_service import EmbeddingService
 from app.services.ingestion_service import IngestionService
@@ -18,6 +21,34 @@ from app.services.reranker_service import RerankerService
 from app.services.chat_memory import SummaryBufferMemory
 from app.services.query_rewriter import QueryRewriter
 from openai import OpenAI
+
+
+@lru_cache
+def get_account_store() -> AccountStore:
+    """SQLite account, auth session, chat history, and usage store."""
+    return AccountStore(get_settings().sqlite_path)
+
+
+def get_current_user(
+    authorization: str | None = Header(default=None),
+    accounts: AccountStore = Depends(get_account_store),
+) -> AuthUser:
+    """Resolve the authenticated user from a Bearer token."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Login required.",
+        )
+
+    token = authorization.split(" ", 1)[1].strip()
+    user = accounts.user_for_token(token)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired login.",
+        )
+
+    return user
 
 @lru_cache
 def get_registry() -> DocumentRegistry:
@@ -62,6 +93,7 @@ def get_rag_service() -> RAGService:
         reranker=get_reranker_service(),
         memory=get_memory_service(),
         query_rewriter = get_query_rewriter(),
+        accounts=get_account_store(),
 
     )
 

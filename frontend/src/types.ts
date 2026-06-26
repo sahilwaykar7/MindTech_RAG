@@ -31,12 +31,35 @@ export interface SourceChunk {
   score: number;
 }
 
+/** Logged-in user returned by `/auth/me`. */
+export interface UserInfo {
+  id: string;
+  name: string;
+  email: string;
+  created_at: string;
+}
+
+/** Token totals for one assistant response. */
+export interface TokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
+/** Account-level usage summary. */
+export interface UsageSummary {
+  today: TokenUsage;
+  monthly: TokenUsage;
+  lifetime: TokenUsage;
+}
+
 /** Local chat bubble state (includes client-only `id` and `streaming` flag). */
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   sources?: SourceChunk[];
+  usage?: TokenUsage;
   /** True while SSE tokens are still arriving. */
   streaming?: boolean;
 }

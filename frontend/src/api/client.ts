@@ -5,9 +5,20 @@
  * to the Python server. Streaming chat parses Server-Sent Events manually because
  * the Fetch API does not expose EventSource-style parsing for POST streams.
  */
-import type { DocumentInfo, HealthStatus, SourceChunk } from "../types";
+import type {
+  DocumentInfo,
+  HealthStatus,
+  SourceChunk,
+  TokenUsage,
+  UsageSummary,
+  UserInfo,
+} from "../types";
 
 const API_BASE = "/api/v1";
+
+function authHeaders(token: string): HeadersInit {
+  return { Authorization: `Bearer ${token}` };
+}
 
 /**
  * Normalize error responses: FastAPI returns `{ detail: string | object }`.
@@ -28,6 +39,52 @@ async function handleResponse<T>(res: Response): Promise<T> {
 export async function fetchHealth(): Promise<HealthStatus> {
   const res = await fetch(`${API_BASE}/health`);
   return handleResponse<HealthStatus>(res);
+}
+
+export async function signup(input: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: UserInfo }> {
+  const res = await fetch(`${API_BASE}/auth/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return handleResponse(res);
+}
+
+export async function login(input: {
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: UserInfo }> {
+  const res = await fetch(`${API_BASE}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return handleResponse(res);
+}
+
+export async function fetchMe(token: string): Promise<UserInfo> {
+  const res = await fetch(`${API_BASE}/auth/me`, {
+    headers: authHeaders(token),
+  });
+  return handleResponse<UserInfo>(res);
+}
+
+export async function logout(token: string): Promise<void> {
+  await fetch(`${API_BASE}/auth/logout`, {
+    method: "POST",
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchUsage(token: string): Promise<UsageSummary> {
+  const res = await fetch(`${API_BASE}/auth/usage`, {
+    headers: authHeaders(token),
+  });
+  return handleResponse<UsageSummary>(res);
 }
 
 /** Load all documents for the sidebar (refreshed on interval from App). */
@@ -73,9 +130,14 @@ export interface StreamChatOptions {
   sessionId: string | null;
   /** When non-null and non-empty, restricts vector search to these PDFs. */
   documentIds: string[] | null;
+  authToken: string;
   onMeta: (sessionId: string, sources: SourceChunk[]) => void;
   onToken: (token: string) => void;
-  onDone: (sessionId: string) => void;
+  onDone: (
+    sessionId: string,
+    usage: TokenUsage | null,
+    sessionTotalTokens: number
+  ) => void;
   onError: (error: Error) => void;
   /** Passed to fetch so Stop can abort the stream. */
   signal?: AbortSignal;
@@ -89,7 +151,10 @@ export interface StreamChatOptions {
 export async function streamChat(options: StreamChatOptions): Promise<void> {
   const res = await fetch(`${API_BASE}/chat/stream`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders(options.authToken),
+    },
     body: JSON.stringify({
       message: options.message,
       session_id: options.sessionId,
@@ -139,7 +204,11 @@ export async function streamChat(options: StreamChatOptions): Promise<void> {
         } else if (event === "token") {
           options.onToken(parsed.token);
         } else if (event === "done") {
-          options.onDone(parsed.session_id);
+          options.onDone(
+            parsed.session_id,
+            parsed.usage ?? null,
+            parsed.session_total_tokens ?? 0
+          );
         }
       } catch {
         // Skip malformed frames instead of breaking the whole stream.
@@ -149,6 +218,9 @@ export async function streamChat(options: StreamChatOptions): Promise<void> {
 }
 
 /** Tell backend to drop in-memory history for this session (New conversation). */
-export async function clearSession(sessionId: string): Promise<void> {
-  await fetch(`${API_BASE}/chat/sessions/${sessionId}`, { method: "DELETE" });
+export async function clearSession(sessionId: string, token: string): Promise<void> {
+  await fetch(`${API_BASE}/chat/sessions/${sessionId}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
 }

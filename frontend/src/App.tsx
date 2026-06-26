@@ -11,14 +11,30 @@ import {
   deleteDocument,
   fetchDocuments,
   fetchHealth,
+  fetchMe,
+  fetchUsage,
+  login as loginUser,
+  logout as logoutUser,
   reindexDocument,
+  signup as signupUser,
   streamChat,
   uploadDocument,
 } from "./api/client";
+import { AuthScreen } from "./components/AuthScreen";
 import { ChatArea } from "./components/ChatArea";
 import { DocumentSidebar } from "./components/DocumentSidebar";
 import { SourcePanel } from "./components/SourcePanel";
-import type { ChatMessage, DocumentInfo, SourceChunk } from "./types";
+import { UsagePopover } from "./components/UsagePopover";
+import type {
+  ChatMessage,
+  DocumentInfo,
+  SourceChunk,
+  TokenUsage,
+  UsageSummary,
+  UserInfo,
+} from "./types";
+
+const AUTH_TOKEN_KEY = "mindtech-auth-token";
 
 /** Stable React keys for chat messages created before server ids exist. */
 function uid() {
@@ -44,10 +60,16 @@ function uid() {
 }
 
 export default function App() {
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionTotalTokens, setSessionTotalTokens] = useState(0);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [deletingSelected, setDeletingSelected] = useState(false);
@@ -56,8 +78,35 @@ export default function App() {
   const [openaiOk, setOpenaiOk] = useState(false);
   const [activeSources, setActiveSources] = useState<SourceChunk[]>([]);
   const [showSources, setShowSources] = useState(false);
+  const [showUsage, setShowUsage] = useState(false);
   /** Aborts in-flight SSE when user clicks Stop. */
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const savedToken = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (!savedToken) {
+      setAuthLoading(false);
+      return;
+    }
+
+    setAuthToken(savedToken);
+    fetchMe(savedToken)
+      .then((profile) => setUser(profile))
+      .catch(() => {
+        localStorage.removeItem(AUTH_TOKEN_KEY);
+        setAuthToken(null);
+        setUser(null);
+      })
+      .finally(() => setAuthLoading(false));
+  }, []);
+
+  const loadUsage = useCallback(async (token: string) => {
+    try {
+      setUsageSummary(await fetchUsage(token));
+    } catch {
+      /* Usage display should not block chat. */
+    }
+  }, []);
 
   const loadDocuments = useCallback(async () => {
     try {
@@ -81,18 +130,89 @@ export default function App() {
 
   // Poll so sidebar reflects processing → ready without manual refresh.
   useEffect(() => {
+    if (!authToken || !user) return;
     void checkHealth();
     void loadDocuments();
+    void loadUsage(authToken);
     const interval = setInterval(() => {
       void loadDocuments();
       void checkHealth();
+      void loadUsage(authToken);
     }, 8000);
     return () => clearInterval(interval);
-  }, [checkHealth, loadDocuments]);
+  }, [authToken, checkHealth, loadDocuments, loadUsage, user]);
 
   const readyDocs = documents.filter((d) => d.status === "ready");
   const hasReadyDocs = readyDocs.length > 0;
   const filterActive = selectedIds.size > 0;
+  const sessionUsage: TokenUsage = messages.reduce(
+    (total, message) => ({
+      input_tokens: total.input_tokens + (message.usage?.input_tokens ?? 0),
+      output_tokens: total.output_tokens + (message.usage?.output_tokens ?? 0),
+      total_tokens: total.total_tokens + (message.usage?.total_tokens ?? 0),
+    }),
+    {
+      input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+    }
+  );
+
+  const handleAuthSuccess = (token: string, profile: UserInfo) => {
+    localStorage.setItem(AUTH_TOKEN_KEY, token);
+    setAuthToken(token);
+    setUser(profile);
+    setAuthError(null);
+    void loadUsage(token);
+  };
+
+  const handleLogin = async (email: string, password: string) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const result = await loginUser({ email, password });
+      handleAuthSuccess(result.token, result.user);
+    } catch (e) {
+      setAuthError(e instanceof Error ? e.message : "Login failed");
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignup = async (name: string, email: string, password: string) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const result = await signupUser({ name, email, password });
+      handleAuthSuccess(result.token, result.user);
+    } catch (e) {
+      setAuthError(e instanceof Error ? e.message : "Signup failed");
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    const token = authToken;
+    if (token) {
+      try {
+        await logoutUser(token);
+      } catch {
+        /* Local logout still wins. */
+      }
+    }
+
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    setAuthToken(null);
+    setUser(null);
+    setUsageSummary(null);
+    setSessionId(null);
+    setSessionTotalTokens(0);
+    setMessages([]);
+    setActiveSources([]);
+    setShowSources(false);
+    setShowUsage(false);
+  };
 
   const handleUpload = async (file: File) => {
     setUploading(true);
@@ -172,8 +292,14 @@ export default function App() {
    * then append tokens from SSE until done.
    */
   const handleSend = async (text: string) => {
+    if (!authToken) {
+      setError("Login required.");
+      return;
+    }
+
     setError(null);
     setLoading(true);
+    const tokenForRequest = authToken;
 
     const userMsg: ChatMessage = {
       id: uid(),
@@ -202,6 +328,7 @@ export default function App() {
         message: text,
         sessionId,
         documentIds: docIds,
+        authToken: tokenForRequest,
         signal: controller.signal,
         onMeta: (sid, sources) => {
           setSessionId(sid);
@@ -221,13 +348,15 @@ export default function App() {
             )
           );
         },
-        onDone: (sid) => {
+        onDone: (sid, usage, totalTokens) => {
           setSessionId(sid);
+          setSessionTotalTokens(totalTokens);
           setMessages((prev) =>
             prev.map((m) =>
-              m.id === assistantId ? { ...m, streaming: false } : m
+              m.id === assistantId ? { ...m, streaming: false, usage: usage ?? undefined } : m
             )
           );
+          void loadUsage(tokenForRequest);
         },
         onError: (e) => setError(e.message),
       });
@@ -255,16 +384,39 @@ export default function App() {
   const handleNewChat = async () => {
     if (sessionId) {
       try {
-        await clearSession(sessionId);
+        if (authToken) await clearSession(sessionId, authToken);
       } catch {
         /* ignore */
       }
     }
     setSessionId(null);
+    setSessionTotalTokens(0);
     setMessages([]);
     setActiveSources([]);
     setShowSources(false);
+    setShowUsage(false);
   };
+
+  if (authLoading && authToken && !user) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-surface text-slate-400">
+        Loading...
+      </div>
+    );
+  }
+
+  if (!user || !authToken) {
+    return (
+      <AuthScreen
+        loading={authLoading}
+        error={authError}
+        onLogin={(email, password) => void handleLogin(email, password)}
+        onSignup={(name, email, password) =>
+          void handleSignup(name, email, password)
+        }
+      />
+    );
+  }
 
   return (
     <div className="h-screen flex flex-col">
@@ -283,6 +435,7 @@ export default function App() {
           </div>
         </div>
         <div className="flex items-center gap-4 text-xs">
+          <span className="hidden md:inline text-slate-400">{user.name}</span>
           <span
             className={`flex items-center gap-1.5 ${
               healthOk ? "text-emerald-400" : "text-amber-400"
@@ -298,6 +451,15 @@ export default function App() {
           <span className={openaiOk ? "text-emerald-400" : "text-red-400"}>
             OpenAI {openaiOk ? "configured" : "not configured"}
           </span>
+          <UsagePopover
+            open={showUsage}
+            sessionUsage={sessionUsage}
+            usageSummary={usageSummary}
+            onToggle={() => setShowUsage((open) => !open)}
+          />
+          <button type="button" className="btn-ghost text-xs" onClick={handleLogout}>
+            Logout
+          </button>
         </div>
       </nav>
 
@@ -355,6 +517,7 @@ export default function App() {
             onShowSources={() => setShowSources(true)}
             hasReadyDocs={hasReadyDocs}
             filterActive={filterActive}
+            sessionTotalTokens={sessionTotalTokens}
           />
           {showSources && activeSources.length > 0 && (
             <SourcePanel

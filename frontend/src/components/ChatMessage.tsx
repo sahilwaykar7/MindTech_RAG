@@ -1,7 +1,7 @@
 /**
  * Single chat bubble: user plain text, assistant markdown (GFM) with optional sources link.
  */
-import { Bot, User } from "lucide-react";
+import { Bot, Gauge, User } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -24,6 +24,7 @@ function normalizeMathDelimiters(content: string): string {
 export function ChatMessageBubble({ message, onShowSources }: Props) {
   const isUser = message.role === "user";
   const renderedContent = normalizeMathDelimiters(message.content);
+  const usage = message.usage;
 
   return (
     <div
@@ -74,6 +75,17 @@ export function ChatMessageBubble({ message, onShowSources }: Props) {
             View {message.sources.length} source
             {message.sources.length !== 1 ? "s" : ""}
           </button>
+        )}
+        {!isUser && usage && (
+          <div className="mt-2 inline-flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border-subtle bg-surface-elevated/50 px-2.5 py-1.5 text-[11px] text-slate-400">
+            <span className="inline-flex items-center gap-1 text-slate-300">
+              <Gauge className="w-3 h-3 text-accent-glow" />
+              Tokens
+            </span>
+            <span>Input {usage.input_tokens.toLocaleString()}</span>
+            <span>Output {usage.output_tokens.toLocaleString()}</span>
+            <span>Total {usage.total_tokens.toLocaleString()}</span>
+          </div>
         )}
       </div>
     </div>
